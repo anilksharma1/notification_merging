@@ -489,6 +489,47 @@ def semicolon_merge(values) -> str:
     return MERGE_SEP.join(out)
 
 
+def normalize_address_string(s) -> str:
+    """Loose normalization for comparing an already-combined 'Other Address'
+    text value (format_full_address() output, or a value carried over from a
+    prior merge run) against another one, for cases where the original
+    discrete street/city/state/zip/country values are no longer available to
+    key off of directly (see address_key()). Strips punctuation, collapses
+    whitespace, upper-cases, and maps common street-type/directional words to
+    their abbreviation (reusing _STREET_TOKEN_MAP) - so '123 Main Street,
+    Springfield, IL 62701, USA' and '123 Main St, Springfield, IL, 62701,
+    USA' key identically despite differing abbreviation/punctuation choices,
+    catching the SAME complete address (street+city+state+zip+country) even
+    when its fullest-value text differs slightly between merge runs."""
+    if s is None:
+        return ""
+    s = norm_text(s).replace(",", " ")
+    tokens = [t for t in s.split(" ") if t]
+    tokens = [_STREET_TOKEN_MAP.get(tok.rstrip("."), tok.rstrip(".")) for tok in tokens]
+    return " ".join(tokens)
+
+
+def semicolon_merge_addresses(values) -> str:
+    """Like semicolon_merge(), but for already-combined 'Other Address' text
+    values: dedupes using normalize_address_string() (loose, street/city/
+    state/zip/country-aware) instead of norm_text(), so the SAME complete
+    address typed/formatted slightly differently across merge runs collapses
+    into one entry instead of appearing twice."""
+    seen = set()
+    out = []
+    for v in values:
+        if v is None:
+            continue
+        for tok in str(v).split(";"):
+            raw = tok.strip()
+            key = normalize_address_string(raw)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            out.append(raw)
+    return MERGE_SEP.join(out)
+
+
 def split_docid_chunks(docid_str, max_chars=DOCID_CHUNK_SIZE, max_cols=None):
     """Splits an already-merged string (DOCIDs or Other Address) into chunks
     no longer than max_chars, breaking ONLY at '; ' boundaries (never mid-
@@ -910,8 +951,14 @@ def main() -> None:
         if other_addr_input_cols:
             # Preserve whatever the input already had here (e.g. from a
             # prior merge pass) instead of overwriting it with only this
-            # run's own newly-computed value.
-            other_address = semicolon_merge(itertools.chain(
+            # run's own newly-computed value. Uses semicolon_merge_addresses()
+            # (loose, street/city/state/zip/country-aware), not plain
+            # semicolon_merge(), since the SAME address can be formatted
+            # slightly differently between merge runs (e.g. "St" vs
+            # "Street", or a different row's fuller/shorter text winning the
+            # fullest-value pick) - an exact-text dedup would let it survive
+            # as two different-looking entries instead of one.
+            other_address = semicolon_merge_addresses(itertools.chain(
                 itertools.chain.from_iterable(sub[c] for c in other_addr_input_cols),
                 [other_address],
             ))
